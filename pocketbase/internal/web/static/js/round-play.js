@@ -6,13 +6,16 @@
 // hole-syncing behaviour are unchanged — they are the same routes the Django
 // page called.
 //
-// Offline support: when the browser has no network connection, addShot stores
-// shots in localStorage under a per-round key and displays them optimistically
-// as "pending" in the UI. navigateTo updates local state only. undoShot can
-// remove the last pending shot. Queued shots are replayed in order by the
-// shared drain in golftrack.js — which runs on every page, so the queue is not
-// stranded if the golfer leaves this page — and this page reloads to show the
-// server state once its own queue is empty.
+// Offline support: a shot that cannot reach the server — because the browser
+// reports no network, or because the request itself fails in a weak-signal
+// area where the browser still claims to be online — is stored in localStorage
+// under a per-round key and shown straight away as "pending". Changing hole
+// works the same way. Once anything is pending, later shots queue behind it
+// too, so the server receives them in the order they were played. undoShot
+// removes the last pending shot on the hole. Queued operations are replayed in
+// order by the shared drain in golftrack.js — which runs on every page, so the
+// queue is not stranded if the golfer leaves this page — and this page reloads
+// to show the server state once its own queue is empty.
 function roundPlay(initData) {
   return {
     round: initData,
@@ -24,23 +27,29 @@ function roundPlay(initData) {
     editClub: '',
 
     // Offline state
-    offline: !navigator.onLine,
+    offline: !window.gt.isOnline(),
     syncing: false,
-    queueKey: 'golftrack:offline:' + initData.id,
+    queueKey: window.gt.offlineQueue.prefix + initData.id,
     queue: [],
 
     // --- Alpine lifecycle ---
 
     init() {
       var self = this;
-      window.addEventListener('online', function () {
-        self.offline = false;
-        self.syncQueue();
+      window.addEventListener('gt-connectivity', function (e) {
+        self.offline = !e.detail.online;
+        if (!self.offline) self.syncQueue();
       });
-      window.addEventListener('offline', function () {
-        self.offline = true;
+      window.addEventListener('gt-queue-drained', function (e) {
+        if (e.detail.roundId === self.round.id) self.syncQueue();
+      });
+      window.addEventListener('gt-sync-rejected', function (e) {
+        // Shown now but left in storage: the reload after syncing consumes it
+        // in init(), so the message survives that reload.
+        if (e.detail.roundId === self.round.id) self.showRejected([e.detail.op]);
       });
       this.loadQueue();
+      this.showRejected(window.gt.offlineQueue.takeRejected(this.round.id));
       if (!this.offline && this.queue.length > 0) {
         this.syncQueue();
       }
@@ -51,14 +60,35 @@ function roundPlay(initData) {
     loadQueue() {
       this.queue = window.gt.offlineQueue.read(this.queueKey);
       for (var i = 0; i < this.queue.length; i++) {
-        if (this.queue[i].op === 'addShot') {
-          this._applyPendingShot(this.queue[i]);
-        }
+        var op = this.queue[i];
+        if (op.op === 'addShot') this._applyPendingShot(op);
+        if (op.op === 'setHole') this.currentHole = op.holeNumber;
       }
     },
 
     saveQueue() {
       window.gt.offlineQueue.write(this.queueKey, this.queue);
+    },
+
+    _newOp(fields) {
+      return Object.assign({
+        tempId: 'tmp-' + Date.now() + '-' + Math.random().toString(36).slice(2),
+        userId: window.gt.userId(),
+      }, fields);
+    },
+
+    _enqueue(op) {
+      // Re-read first: the shared drain may have sent (and removed) operations
+      // since this page last looked, and writing the stale copy back would
+      // send them a second time.
+      var current = window.gt.offlineQueue.read(this.queueKey);
+      if (op.op === 'setHole') {
+        // Only the last hole change matters; the shot routes address a hole by
+        // number, so dropping earlier ones cannot reorder any shot.
+        current = current.filter(function (q) { return q.op !== 'setHole'; });
+      }
+      this.queue = current.concat([op]);
+      this.saveQueue();
     },
 
     _applyPendingShot(op) {
@@ -75,6 +105,21 @@ function roundPlay(initData) {
       this.holes = this.holes.slice();
     },
 
+    // _shouldQueue: offline, or something is already waiting — a write sent
+    // straight to the server now would land ahead of the shots queued before it.
+    _shouldQueue() {
+      return this.offline || window.gt.offlineQueue.read(this.queueKey).length > 0;
+    },
+
+    showRejected(list) {
+      if (!list || list.length === 0) return;
+      var parts = list.map(function (op) {
+        if (op.op === 'addShot') return op.club + ' on hole ' + op.holeNumber + ' (' + op.message + ')';
+        return 'move to hole ' + op.holeNumber + ' (' + op.message + ')';
+      });
+      this.error = 'Not saved after reconnecting: ' + parts.join('; ');
+    },
+
     // syncQueue defers the actual replay to the shared drain in golftrack.js,
     // which also runs on pages that have no Alpine component; this page only
     // needs to know when its own round is fully synced so it can reload.
@@ -85,7 +130,8 @@ function roundPlay(initData) {
         await window.gt.offlineQueue.drain();
         this.queue = window.gt.offlineQueue.read(this.queueKey);
         if (this.queue.length === 0) {
-          // All offline shots synced — reload to get authoritative server state.
+          // All offline writes synced — reload to get authoritative server
+          // state, keeping any refusal message for the reloaded page.
           window.location.reload();
         }
       } finally {
@@ -137,25 +183,35 @@ function roundPlay(initData) {
     async navigateTo(holeNumber) {
       if (this.loading) return;
       this.editingShot = null;
-      if (this.offline) {
-        // Offline: update local state only; the server will not know the
-        // current hole changed until reconnection.
-        this.currentHole = holeNumber;
+      this.error = null;
+      if (this._shouldQueue()) {
+        this._queueHole(holeNumber);
         return;
       }
       this.loading = true;
-      this.error = null;
       try {
         const data = await window.gt.api(
           `/api/rounds/${this.round.id}/current-hole`,
           { method: 'PATCH', body: JSON.stringify({ currentHole: holeNumber }) }
         );
         this.currentHole = data.currentHole;
+        window.gt.refreshCachedPage();
       } catch (e) {
-        this.error = e.message;
+        if (e.network) {
+          this._queueHole(holeNumber);
+        } else {
+          this.error = e.message;
+        }
       } finally {
         this.loading = false;
       }
+    },
+
+    // Offline: move locally and remember to tell the server, so the reload
+    // after syncing does not send the golfer back to an earlier hole.
+    _queueHole(holeNumber) {
+      this.currentHole = holeNumber;
+      this._enqueue(this._newOp({ op: 'setHole', holeNumber: holeNumber }));
     },
 
     // --- Shot management ---
@@ -164,12 +220,9 @@ function roundPlay(initData) {
       if (this.loading) return;
       this.error = null;
 
-      if (this.offline) {
-        var tempId = 'tmp-' + Date.now() + '-' + Math.random().toString(36).slice(2);
-        var op = { op: 'addShot', holeNumber: this.currentHole, club: club, tempId: tempId };
-        this.queue = this.queue.concat([op]);
-        this.saveQueue();
-        this._applyPendingShot(op);
+      if (this._shouldQueue()) {
+        this._queueShot(club);
+        if (!this.offline) this.syncQueue();
         return;
       }
 
@@ -180,20 +233,36 @@ function roundPlay(initData) {
           { method: 'POST', body: JSON.stringify({ club }) }
         );
         this.syncHole(data);
+        window.gt.refreshCachedPage();
       } catch (e) {
-        this.error = e.message;
+        if (e.network) {
+          // No signal, even though the browser says it is online: keep the
+          // shot rather than lose it.
+          this._queueShot(club);
+        } else {
+          this.error = e.message;
+        }
       } finally {
         this.loading = false;
       }
+    },
+
+    _queueShot(club) {
+      var op = this._newOp({ op: 'addShot', holeNumber: this.currentHole, club: club });
+      this._enqueue(op);
+      this._applyPendingShot(op);
     },
 
     async undoShot() {
       if (this.loading) return;
       this.error = null;
 
-      if (this.offline) {
-        // Offline undo: remove the last pending shot on this hole.
+      // The last shot on a hole with anything pending is a pending one (they
+      // were all taken after the last shot the server has), so undo it locally
+      // whether or not the signal is back.
+      if (this.hasPendingOnCurrentHole || this.offline) {
         var holeNumber = this.currentHole;
+        this.queue = window.gt.offlineQueue.read(this.queueKey);
         var reversed = this.queue.slice().reverse();
         var lastPending = null;
         for (var i = 0; i < reversed.length; i++) {
@@ -225,8 +294,9 @@ function roundPlay(initData) {
           { method: 'POST', body: '{}' }
         );
         this.syncHole(data);
+        window.gt.refreshCachedPage();
       } catch (e) {
-        this.error = e.message;
+        this.error = e.network ? 'No connection — try again when you have signal' : e.message;
       } finally {
         this.loading = false;
       }
@@ -258,8 +328,9 @@ function roundPlay(initData) {
         }
         this.editingShot = null;
         this.editClub = '';
+        window.gt.refreshCachedPage();
       } catch (e) {
-        this.error = e.message;
+        this.error = e.network ? 'No connection — try again when you have signal' : e.message;
       } finally {
         this.loading = false;
       }
@@ -276,8 +347,9 @@ function roundPlay(initData) {
         );
         this.syncHole(data);
         this.editingShot = null;
+        window.gt.refreshCachedPage();
       } catch (e) {
-        this.error = e.message;
+        this.error = e.network ? 'No connection — try again when you have signal' : e.message;
       } finally {
         this.loading = false;
       }

@@ -11,7 +11,9 @@
 //   navigate  — network-first, fall back to the cached version of the page.
 //   /api/     — always network; the page JS queues mutations when offline.
 
-var CACHE = 'golftrack-v2';
+// Bump when this file changes how the cache is laid out. Changes to the cached
+// assets themselves need no bump: /static/ is revalidated on every hit.
+var CACHE = 'golftrack-v3';
 
 // Assets pre-loaded on install so the round-play page renders immediately
 // after the golfer's first online visit, even when signal disappears later.
@@ -25,6 +27,13 @@ var PRECACHE = [
   '/static/icons/icon-512.png',
   '/static/icons/icon-512-maskable.png',
 ];
+
+// cacheablePage keeps only a page the golfer actually got. A signed-out or
+// expired session is redirected to the sign-in page, and caching that under
+// the play page's URL would replace the round with a sign-in form offline.
+function cacheablePage(res) {
+  return !!res && res.ok && !res.redirected;
+}
 
 self.addEventListener('install', function (e) {
   e.waitUntil(
@@ -68,8 +77,9 @@ self.addEventListener('message', function (e) {
   // very first offline reload after a golfer's first visit still renders.
   if (e.data.type === 'cache-page' && e.data.url) {
     e.waitUntil(
-      caches.open(CACHE).then(function (c) {
-        return c.add(new Request(e.data.url, { credentials: 'same-origin' }));
+      fetch(new Request(e.data.url, { credentials: 'same-origin' })).then(function (res) {
+        if (!cacheablePage(res)) return;
+        return caches.open(CACHE).then(function (c) { return c.put(e.data.url, res); });
       }).catch(function () {
         // Offline again already, or the page is no longer available; the
         // fetch handler will cache it on the next successful navigation.
@@ -117,7 +127,7 @@ self.addEventListener('fetch', function (e) {
     e.respondWith(
       fetch(req)
         .then(function (res) {
-          if (res.ok) {
+          if (cacheablePage(res)) {
             var clone = res.clone();
             caches.open(CACHE).then(function (c) { c.put(req, clone); });
           }
