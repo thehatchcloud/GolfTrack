@@ -36,11 +36,16 @@
 
 IMAGE="ghcr.io/${OWNER}/golftrack:latest"
 
+# GHCR_TOKEN is the workflow job's own GITHUB_TOKEN (not a personal access
+# token), so there is nothing on this server or in the repo secrets to renew.
 echo "$GHCR_TOKEN" | docker login ghcr.io -u "$OWNER" --password-stdin
 if ! docker pull "$IMAGE"; then
   echo "::error::docker pull $IMAGE failed — aborting rather than running whatever is already cached locally."
   exit 1
 fi
+# GHCR_TOKEN is the workflow job's GITHUB_TOKEN, which stops working when the
+# job ends; don't leave it in ~/.docker/config.json.
+docker logout ghcr.io >/dev/null 2>&1 || true
 
 docker stop golftrack-pb 2>/dev/null || true
 docker rm   golftrack-pb 2>/dev/null || true
