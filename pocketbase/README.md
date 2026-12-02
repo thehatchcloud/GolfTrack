@@ -78,7 +78,8 @@ pocketbase/
 │   ├── apply_schema.py   # pb_schema.json  ->  running instance (reconcile)
 │   ├── export_schema.py  # running instance ->  pb_schema.json
 │   ├── verify_schema.py  # assert the schema validation gate
-│   └── browser-walkthrough.mjs # drive all seven workflows in a real browser
+│   ├── browser-walkthrough.mjs # drive all seven workflows in a real browser
+│   └── offline-walkthrough.mjs # offline play: queueing, sync, refusals, sign-out
 ├── Dockerfile             # builder + debian-slim runtime image
 ├── litestream.yml         # S3 replication for data.db + auxiliary.db
 ├── entrypoint.sh          # restore-then-serve, under litestream when configured
@@ -206,6 +207,13 @@ point, but no template in the app ever used an `hx-` attribute.
 `scripts/browser-walkthrough.mjs` does: it drives Chromium through all seven
 workflows and fails on any console error, any third-party request, or any
 unexpected status. Its header comments say how to seed an instance for it.
+
+`scripts/offline-walkthrough.mjs` does the same for offline play (the service
+worker and the shot queue): no network, a weak signal where the browser still
+reports online, a shot the server refuses, an expired session, a second golfer
+on the same device, and sign-out. It checks the server's copy of the round
+after each case. It needs a second account (`GOLFTRACK_OTHER_EMAIL`) and takes
+about a minute.
 
 ## Collections
 
@@ -558,6 +566,7 @@ that could drift from it.
 | `internal/hooks/domain/scoring/scoring_test.go` | the totals arithmetic, as plain unit tests |
 | `testapp_test.go` | the harness: seeded app, fixture builders, auth tokens |
 | `scripts/browser-walkthrough.mjs` | the seven workflows in a real Chromium — the one check that runs the JavaScript. Manual: it needs a seeded instance, so it is not part of `make pb-test` |
+| `scripts/offline-walkthrough.mjs` | offline play in a real Chromium: shots queued with no network and with a failing weak signal, sync order, a refused shot, an expired session, a second user, sign-out purge. Manual, like the walkthrough above |
 
 `acl_test.go` drives `tests.ApiScenario`, which builds a router and triggers
 `OnServe` per scenario. PocketBase's UI extension routes re-register on every

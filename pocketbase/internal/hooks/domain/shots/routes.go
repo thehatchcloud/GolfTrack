@@ -29,19 +29,25 @@ func registerRoutes(app core.App) {
 	})
 }
 
-// POST /api/rounds/{id}/holes/{n}/shots — Django ShotIn, response RoundHoleOut.
+// POST /api/rounds/{id}/holes/{n}/shots — Django ShotIn plus an optional
+// client-chosen "id", response RoundHoleOut.
 func addShot(e *core.RequestEvent) error {
 	holeNumber, err := holeNumberOf(e)
 	if err != nil {
 		return err
 	}
 
-	club, err := bindClub(e)
-	if err != nil {
-		return err
+	payload := struct {
+		Club string `json:"club" form:"club"`
+		// ID is optional: a client-chosen shot id that makes a retried add
+		// idempotent (see AddWithID).
+		ID string `json:"id" form:"id"`
+	}{}
+	if err := e.BindBody(&payload); err != nil {
+		return apierr.Validation("Invalid request body")
 	}
 
-	hole, err := Add(e.App, e.Auth.Id, e.Request.PathValue("id"), holeNumber, club)
+	hole, err := AddWithID(e.App, e.Auth.Id, e.Request.PathValue("id"), holeNumber, payload.Club, payload.ID)
 	if err != nil {
 		return err
 	}
