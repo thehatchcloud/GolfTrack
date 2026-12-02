@@ -79,7 +79,7 @@ its own record id:
 | `POST` | `/api/rounds/{id}/cancel` | delete an in-progress round and everything under it |
 | `DELETE` | `/api/rounds/{id}` | delete a single owned round after user confirmation in the UI |
 | `PATCH` | `/api/rounds/{id}/current-hole` | move to a hole this round is playing |
-| `POST` | `/api/rounds/{id}/holes/{n}/shots` | add a shot, maintaining the stroke cache |
+| `POST` | `/api/rounds/{id}/holes/{n}/shots` | add a shot, maintaining the stroke cache. Body `{club, id?}`: an optional client-chosen `id` (15 chars, `[a-z0-9]`) makes the add idempotent — resending a shot already on that hole returns the hole unchanged (even after the round is completed), the id on another hole is `409`, a malformed one `400` |
 | `POST` | `/api/rounds/{id}/holes/{n}/undo` | remove the hole's highest-numbered shot |
 | `PATCH` | `/api/rounds/{id}/holes/{n}/shots/{shotId}` | re-club a shot |
 | `DELETE` | `/api/rounds/{id}/holes/{n}/shots/{shotId}` | delete a shot and close the numbering gap |

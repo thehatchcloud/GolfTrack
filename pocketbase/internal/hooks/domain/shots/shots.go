@@ -15,6 +15,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/pocketbase/dbx"
@@ -208,9 +209,40 @@ func findOrGone(app core.App, collection, id string) (*core.Record, error) {
 // Add ports add_shot: append a shot to a hole and leave the stroke cache
 // matching. Returns the hole the shot landed on.
 func Add(app core.App, userID, roundID string, holeNumber int, club string) (*core.Record, error) {
+	return AddWithID(app, userID, roundID, holeNumber, club, "")
+}
+
+// shotIDPattern is PocketBase's own record id format (the shots collection's
+// id field: 15 characters of [a-z0-9]), so a client-chosen id is
+// indistinguishable from a generated one.
+var shotIDPattern = regexp.MustCompile(`^[a-z0-9]{15}$`)
+
+// AddWithID is Add with an optional id chosen by the client, which makes the
+// write idempotent. The offline queue needs that: when a shot request reaches
+// the server but its response is lost (the signal drops mid-request), the
+// client cannot tell whether the shot was saved, and replaying it without an
+// id would record the shot twice. With an id, a replay of a shot that is
+// already on that hole returns the hole unchanged instead.
+//
+// The existing-shot check runs before the in-progress check on purpose: a
+// shot saved just before the round was completed must still answer its
+// replay with success, not "Round is already completed", or the client would
+// report a shot as lost that the round already has.
+//
+// An empty shotID keeps the old behaviour: the server generates the id.
+func AddWithID(app core.App, userID, roundID string, holeNumber int, club, shotID string) (*core.Record, error) {
 	club, err := validateClub(club)
 	if err != nil {
 		return nil, err
+	}
+
+	if shotID != "" {
+		if !shotIDPattern.MatchString(shotID) {
+			return nil, apierr.Validation("Shot id must be 15 lowercase letters or digits")
+		}
+		if hole, found, err := existingShot(app, userID, roundID, holeNumber, shotID); found {
+			return hole, err
+		}
 	}
 
 	var hole *core.Record
@@ -237,6 +269,9 @@ func Add(app core.App, userID, roundID string, holeNumber int, club string) (*co
 		}
 
 		shot := core.NewRecord(shotsCollection)
+		if shotID != "" {
+			shot.Set("id", shotID)
+		}
 		shot.Set(collections.FieldRoundHole, hole.Id)
 		shot.Set(collections.FieldShotNumber, nextNumber)
 		shot.Set(collections.FieldClub, club)
@@ -251,10 +286,43 @@ func Add(app core.App, userID, roundID string, holeNumber int, club string) (*co
 		return nil
 	})
 	if txErr != nil {
+		// Two replays of the same shot racing each other: the loser's insert
+		// fails on the primary key, and the winner's shot is the answer.
+		if shotID != "" {
+			if existing, found, err := existingShot(app, userID, roundID, holeNumber, shotID); found {
+				return existing, err
+			}
+		}
 		return nil, txErr
 	}
 
 	return hole, nil
+}
+
+// existingShot looks for a shot already saved under shotID. found is false
+// only when there is no such shot, and the caller should go on to create it.
+// A shot with that id on this golfer's hole is a replay (the hole, no error);
+// anywhere else the id is taken (409), and a round or hole this golfer cannot
+// see is the usual 404.
+func existingShot(app core.App, userID, roundID string, holeNumber int, shotID string) (hole *core.Record, found bool, err error) {
+	shot, err := app.FindRecordById(collections.NameShots, shotID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, false, nil
+		}
+		return nil, true, fmt.Errorf("find shot %q: %w", shotID, err)
+	}
+
+	hole, _, err = records.FindRoundHoleAndRound(app, roundID, holeNumber, userID)
+	if err != nil {
+		return nil, true, err
+	}
+
+	if shot.GetString(collections.FieldRoundHole) != hole.Id {
+		return nil, true, apierr.Conflict("Shot id is already in use")
+	}
+
+	return hole, true, nil
 }
 
 // Undo ports undo_last_shot: remove the highest-numbered shot on the hole, and

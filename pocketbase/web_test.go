@@ -336,7 +336,7 @@ func TestStaticAssetsAreServedFromTheBinary(t *testing.T) {
 		{"/static/css/app.css", []string{".bg-emerald-700"}},
 		{"/static/js/alpine.min.js", []string{"Alpine"}},
 		{"/static/js/pocketbase.umd.js", []string{"PocketBase"}},
-		{"/static/js/golftrack.js", []string{"window.gt", "timeZone || 'UTC'", "Intl.supportedValuesOf('timeZone')", "UTC (not set)", "America/New_York", "serviceWorker", "/sw.js", "cache-page", "golftrack:offline:", "isRetryable", "purgeOfflineData"}},
+		{"/static/js/golftrack.js", []string{"window.gt", "timeZone || 'UTC'", "Intl.supportedValuesOf('timeZone')", "UTC (not set)", "America/New_York", "serviceWorker", "/sw.js", "cache-page", "golftrack:offline:", "isRetryable", "purgeOfflineData", "newShotId"}},
 		{"/static/js/round-play.js", []string{"roundPlay", "offlineQueue.prefix", "syncQueue", "hasPendingOnCurrentHole", "pending: true", "e.network", "setHole"}},
 		{"/static/manifest.webmanifest", []string{"GolfTrack", "standalone"}},
 	} {

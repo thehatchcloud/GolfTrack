@@ -471,6 +471,64 @@ func TestAddShotRoute(t *testing.T) {
 	})
 }
 
+// TestAddShotRouteClientID covers the optional client-chosen shot id that
+// makes a replayed add idempotent — the offline queue's protection against
+// recording a shot twice when a request reached the server but its response
+// was lost.
+func TestAddShotRouteClientID(t *testing.T) {
+	t.Parallel()
+	newID := fixedID("clientshot")
+
+	runPlay(t, playOwner, tests.ApiScenario{
+		Name:            "a new shot is saved under the client's id",
+		Method:          http.MethodPost,
+		URL:             "/api/rounds/" + idPlayRound + "/holes/1/shots",
+		Body:            body(`{"club":"Driver","id":"` + newID + `"}`),
+		ExpectedStatus:  200,
+		ExpectedContent: []string{`"id":"` + newID + `"`, `"strokes":1`, `"club":"Driver"`},
+	})
+
+	runPlay(t, playOwner, tests.ApiScenario{
+		Name:   "replaying a shot already on the hole changes nothing",
+		Method: http.MethodPost,
+		URL:    "/api/rounds/" + idPlayRound + "/holes/3/shots",
+		// idPlayShot1 is hole 3's first shot; the hole keeps its three.
+		Body:               body(`{"club":"Driver","id":"` + idPlayShot1 + `"}`),
+		ExpectedStatus:     200,
+		ExpectedContent:    []string{`"strokes":3`, `"id":"` + idPlayShot1 + `"`},
+		NotExpectedContent: []string{`"shotNumber":4`},
+	})
+
+	runPlay(t, playOwner, tests.ApiScenario{
+		Name:            "an id already used on another hole is a conflict",
+		Method:          http.MethodPost,
+		URL:             "/api/rounds/" + idPlayRound + "/holes/1/shots",
+		Body:            body(`{"club":"Driver","id":"` + idPlayShot1 + `"}`),
+		ExpectedStatus:  409,
+		ExpectedContent: []string{`{"error":"Shot id is already in use"}`},
+	})
+
+	runPlay(t, playOther, tests.ApiScenario{
+		Name:            "another player replaying the id still gets a 404",
+		Method:          http.MethodPost,
+		URL:             "/api/rounds/" + idPlayRound + "/holes/3/shots",
+		Body:            body(`{"club":"Driver","id":"` + idPlayShot1 + `"}`),
+		ExpectedStatus:  404,
+		ExpectedContent: []string{`{"error":"Round hole not found"}`},
+	})
+
+	for _, bad := range []string{"tmp-123", "UPPERCASE00000A", "short"} {
+		runPlay(t, playOwner, tests.ApiScenario{
+			Name:            "a malformed id is rejected: " + bad,
+			Method:          http.MethodPost,
+			URL:             "/api/rounds/" + idPlayRound + "/holes/1/shots",
+			Body:            body(`{"club":"Driver","id":"` + bad + `"}`),
+			ExpectedStatus:  400,
+			ExpectedContent: []string{`{"error":"Shot id must be 15 lowercase letters or digits"}`},
+		})
+	}
+}
+
 func TestUndoRoute(t *testing.T) {
 	t.Parallel()
 	runPlay(t, playOwner, tests.ApiScenario{

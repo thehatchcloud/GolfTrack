@@ -227,3 +227,59 @@ func TestConcurrentCompleteAndAddShot(t *testing.T) {
 			final.GetInt(collections.FieldTotalStrokes), strokes)
 	}
 }
+
+// TestConcurrentReplayOfTheSameShotSavesOne is the offline queue's worst case:
+// the same queued shot sent twice at once (a retry racing a request whose
+// response was lost). Both must succeed — each is "the shot is saved" — and
+// the hole must hold it once.
+func TestConcurrentReplayOfTheSameShotSavesOne(t *testing.T) {
+	t.Parallel()
+	g := newGame(t)
+	round := g.start(t)
+	hole := g.hole(t, round, 1)
+	id := fixedID("replayshot")
+
+	add := func() error {
+		_, err := shots.AddWithID(g.app, g.user.Id, round.Id, 1, "Driver", id)
+		return err
+	}
+	errs := runConcurrently(add, add)
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("replay %d failed: %v", i, err)
+		}
+	}
+
+	strokes, numbers, _ := holeState(t, g.app, hole.Id)
+	if len(numbers) != 1 || strokes != 1 {
+		t.Errorf("hole has shots %v and strokes %d, want exactly one shot", numbers, strokes)
+	}
+}
+
+// TestReplayAfterTheRoundIsCompleted: a shot saved just before the round was
+// completed, replayed afterwards because its response was lost, is a success —
+// not "Round is already completed", which the client would report as a lost
+// shot that the round in fact has.
+func TestReplayAfterTheRoundIsCompleted(t *testing.T) {
+	t.Parallel()
+	g := newGame(t)
+	round := g.start(t)
+	id := fixedID("savedshot")
+
+	if _, err := shots.AddWithID(g.app, g.user.Id, round.Id, 1, "Driver", id); err != nil {
+		t.Fatalf("first add: %v", err)
+	}
+	if _, err := rounds.Complete(g.app, g.user.Id, round.Id, "Done", nil, nil); err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	if _, err := shots.AddWithID(g.app, g.user.Id, round.Id, 1, "Driver", id); err != nil {
+		t.Errorf("replay after completion = %v, want success", err)
+	}
+
+	// A shot the round never had is still refused.
+	_, err := shots.AddWithID(g.app, g.user.Id, round.Id, 1, "Driver", fixedID("newshot"))
+	var apiErr *apierr.Error
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusConflict {
+		t.Errorf("a new shot on a completed round = %v, want a 409 conflict", err)
+	}
+}

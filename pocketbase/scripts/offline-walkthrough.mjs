@@ -11,6 +11,8 @@
 //   2. weak signal           — the browser still says "online" but requests
 //                              fail; the shot is queued, not lost, and the
 //                              retry timer sends it once requests get through
+//   2b. lost reply           — the server saves the shot but the reply never
+//                              arrives; the retry must not record it twice
 //   3. a refused shot        — the server rejects one queued shot; it is set
 //                              aside and reported, and the shot behind it still
 //                              syncs
@@ -179,6 +181,21 @@ await context.unroute('**/api/**');
 await waitForSync(roundId, 30000);
 server = await serverRound(roundId);
 check(same(server.holes[2], ['SW', 'Putter', 'Putter']), `retry timer synced the weak-signal shots (${JSON.stringify(server.holes[2])})`);
+
+// --- 2b. lost reply -------------------------------------------------------
+step('2b. the server saves a shot but the reply is lost');
+await context.route('**/holes/*/shots', async (route) => {
+  await route.fetch(); // reaches the server, which saves the shot…
+  await route.abort('connectionreset'); // …but the golfer's phone never hears back
+});
+await page.click('button:has-text("Driver")');
+await page.waitForTimeout(500);
+check((await pendingOnPage()) === 1, 'the shot with no reply is queued');
+await context.unroute('**/holes/*/shots');
+await page.evaluate(() => window.gt.offlineQueue.drain());
+await waitForSync(roundId);
+server = await serverRound(roundId);
+check(same(server.holes[2], ['SW', 'Putter', 'Putter', 'Driver']), `the replay did not duplicate it (${JSON.stringify(server.holes[2])})`);
 
 // --- 3. a refused shot -----------------------------------------------------
 step('3. one refused shot does not block the rest');
