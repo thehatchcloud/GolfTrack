@@ -158,11 +158,29 @@
     window.dispatchEvent(new CustomEvent('gt-sync-rejected', { detail: { roundId: roundId, op: entry } }));
   }
 
+  // newShotId makes a record id in PocketBase's own format (15 characters of
+  // [a-z0-9]). A shot carries it from the first attempt on, so if a request
+  // reaches the server but the reply is lost, sending it again returns the
+  // shot already saved instead of recording it twice.
+  var ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  var SHOT_ID = /^[a-z0-9]{15}$/;
+  function newShotId() {
+    var bytes = new Uint8Array(15);
+    crypto.getRandomValues(bytes);
+    var id = '';
+    for (var i = 0; i < bytes.length; i++) id += ID_ALPHABET[bytes[i] % ID_ALPHABET.length];
+    return id;
+  }
+
   function replay(roundId, op) {
     if (op.op === 'addShot') {
+      var payload = { club: op.club };
+      // Queues written before shots carried an id hold a 'tmp-…' one, which
+      // the server would refuse; those go without, as they always did.
+      if (SHOT_ID.test(op.tempId || '')) payload.id = op.tempId;
       return api(
         '/api/rounds/' + roundId + '/holes/' + op.holeNumber + '/shots',
-        { method: 'POST', body: JSON.stringify({ club: op.club }) }
+        { method: 'POST', body: JSON.stringify(payload) }
       );
     }
     if (op.op === 'setHole') {
@@ -395,6 +413,7 @@
     download: download,
     isOnline: isOnline,
     refreshCachedPage: refreshCachedPage,
+    newShotId: newShotId,
     cookieName: COOKIE,
     offlineQueue: {
       prefix: QUEUE_PREFIX,

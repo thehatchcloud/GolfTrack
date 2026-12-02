@@ -72,7 +72,9 @@ function roundPlay(initData) {
 
     _newOp(fields) {
       return Object.assign({
-        tempId: 'tmp-' + Date.now() + '-' + Math.random().toString(36).slice(2),
+        // For a shot this is also its server id (see newShotId), so the same
+        // shot replayed after a lost reply is recognised, not duplicated.
+        tempId: window.gt.newShotId(),
         userId: window.gt.userId(),
       }, fields);
     },
@@ -227,18 +229,20 @@ function roundPlay(initData) {
       }
 
       this.loading = true;
+      const id = window.gt.newShotId();
       try {
         const data = await window.gt.api(
           `/api/rounds/${this.round.id}/holes/${this.currentHole}/shots`,
-          { method: 'POST', body: JSON.stringify({ club }) }
+          { method: 'POST', body: JSON.stringify({ club, id }) }
         );
         this.syncHole(data);
         window.gt.refreshCachedPage();
       } catch (e) {
         if (e.network) {
           // No signal, even though the browser says it is online: keep the
-          // shot rather than lose it.
-          this._queueShot(club);
+          // shot rather than lose it. It keeps the id it was sent with, so if
+          // the server did save it the replay is recognised, not duplicated.
+          this._queueShot(club, id);
         } else {
           this.error = e.message;
         }
@@ -247,8 +251,10 @@ function roundPlay(initData) {
       }
     },
 
-    _queueShot(club) {
-      var op = this._newOp({ op: 'addShot', holeNumber: this.currentHole, club: club });
+    _queueShot(club, id) {
+      var fields = { op: 'addShot', holeNumber: this.currentHole, club: club };
+      if (id) fields.tempId = id;
+      var op = this._newOp(fields);
       this._enqueue(op);
       this._applyPendingShot(op);
     },
