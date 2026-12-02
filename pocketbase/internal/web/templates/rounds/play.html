@@ -96,16 +96,16 @@
                       ? 'rounded-lg bg-red-50 px-2 py-0.5 text-sm font-medium text-red-700'
                       : 'rounded-lg bg-emerald-50 px-2 py-0.5 text-sm font-medium text-emerald-700'"
                     x-text="shot.club"></span>
-<span x-show="shot.pending" x-cloak role="img" aria-label="Waiting to sync"
+              <span x-show="shot.pending" x-cloak role="img" aria-label="Waiting to sync"
                     class="text-xs text-amber-500" title="Waiting to sync">⏳</span>
             </div>
             <div class="flex gap-2">
               <button @click="startEdit(shot)"
-                      :disabled="loading || shot.pending"
+                      :disabled="loading || shot.pending || offline"
                       class="rounded-lg border border-stone-200 px-2.5 py-1 text-xs hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed">
                 Edit
               </button>
-              <button @click="deleteShot(shot.id)" :disabled="loading || shot.pending"
+              <button @click="deleteShot(shot.id)" :disabled="loading || shot.pending || offline"
                       class="rounded-lg border border-red-200 px-2.5 py-1 text-xs text-red-600 hover:bg-red-50 disabled:opacity-50">
                 Delete
               </button>
