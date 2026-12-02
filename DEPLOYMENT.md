@@ -73,7 +73,7 @@ the password-reset path later.
 | `DEV_DEPLOY_HOST` | `golftrack-dev.exe.xyz` |
 | `DEV_DEPLOY_SSH_KEY` | Contents of `~/.ssh/golftrack_dev_deploy` (private key) |
 
-`ADMIN_EMAILS` and `GHCR_TOKEN` are already set from the production setup — reused as-is.
+`ADMIN_EMAILS` is already set from the production setup — reused as-is. Registry access needs no secret (see step 3 of the production setup).
 
 ### How it works
 
@@ -130,13 +130,14 @@ cat ~/.ssh/golftrack_deploy.pub | ssh exe.dev ssh-key add
 
 The private key (`~/.ssh/golftrack_deploy`) becomes the `DEPLOY_SSH_KEY` secret.
 
-### 3. Generate a GHCR token
+### 3. Registry access (nothing to create)
 
-Create a GitHub personal access token (classic) with the `read:packages` scope at
-**GitHub → Settings → Developer settings → Personal access tokens**.
-
-This is the `GHCR_TOKEN` secret — it lets the VM pull the container image from
-GitHub Container Registry.
+The VM pulls the image from GitHub Container Registry with the deploy job's own
+`GITHUB_TOKEN`, which the workflow passes over SSH as `GHCR_TOKEN`. It is
+created for each run and expires when the job ends, so there is no personal
+access token to create or renew. (Until December 2026 this was a PAT stored as
+the `GHCR_TOKEN` secret; it expired and broke every deploy. That secret is no
+longer read and can be deleted.)
 
 ### 4. Set GitHub Actions secrets
 
@@ -146,7 +147,6 @@ In the repository: **Settings → Secrets and variables → Actions → New repo
 |--------|-------|
 | `DEPLOY_HOST` | exe.dev VM hostname, e.g. `golftrack.exe.xyz` |
 | `DEPLOY_SSH_KEY` | Contents of `~/.ssh/golftrack_deploy` (the private key) |
-| `GHCR_TOKEN` | PAT with `read:packages` scope |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google OAuth client (see [OAuth provider setup](#oauth-provider-setup)) |
 | `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` | Microsoft Entra ID app |
 | `ADMIN_EMAILS` | Comma-separated emails to grant `ADMIN` role at sign-in |
@@ -155,10 +155,10 @@ In the repository: **Settings → Secrets and variables → Actions → New repo
 ### 5. Make the GHCR package visible to the VM
 
 After the first successful workflow run, a package named `golftrack` will appear under
-your GitHub org/account. The `GHCR_TOKEN` PAT must belong to a user with access to
-pull from it. If you prefer, you can set the package visibility to **Public** in
-**GitHub → Packages → golftrack → Package settings**, which eliminates the need for
-`GHCR_TOKEN` authentication (remove the login line in the workflow script).
+your GitHub org/account. The workflow's `GITHUB_TOKEN` can pull it because this
+repository's Actions pushed it. If you move the package or change its access
+settings, make sure **Package settings → Manage Actions access** still lists
+this repository.
 
 ---
 

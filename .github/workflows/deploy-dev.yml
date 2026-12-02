@@ -16,6 +16,9 @@ jobs:
     environment:
       name: dev
       url: https://golftrack-dev.exe.xyz:8000
+    # packages: write pushes the image; the dev server then pulls it with this
+    # same job's GITHUB_TOKEN (passed as GHCR_TOKEN), which expires when the
+    # job ends — no personal access token to renew.
     permissions:
       contents: read
       packages: write
@@ -72,7 +75,7 @@ jobs:
         uses: appleboy/ssh-action@v1
         env:
           OWNER: ${{ github.repository_owner }}
-          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GIT_SHA: ${{ github.sha }}
           ADMIN_EMAILS: ${{ secrets.ADMIN_EMAILS }}
           BRANCH: ${{ github.ref_name }}
@@ -90,7 +93,7 @@ jobs:
         uses: appleboy/ssh-action@v1
         env:
           OWNER: ${{ github.repository_owner }}
-          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GIT_SHA: ${{ github.sha }}
           ADMIN_EMAILS: ${{ secrets.ADMIN_EMAILS }}
           BRANCH: ${{ github.ref_name }}
