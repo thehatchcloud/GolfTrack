@@ -9,3 +9,6 @@
 !.env.example
 
 # The pocketbase/ app has its own .gitignore for build artifacts (.local/).
+
+# Tailwind standalone CLI, downloaded on demand by bin/build-pb-css.sh.
+/bin/tailwindcss
