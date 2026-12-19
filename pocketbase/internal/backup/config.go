@@ -1,10 +1,12 @@
 // Package backup owns GolfTrack's backup setting: where Litestream replicates
 // the SQLite databases to, and with which credentials (#172).
 //
-// It is data only — the model, its validation, encrypted storage on the data
-// volume, the LITESTREAM_* environment fallback, and rendering a Litestream
-// config file. Running Litestream is the supervisor's job (#174) and the HTTP
-// routes are #175; neither lives here.
+// It holds the model, its validation, encrypted storage on the data volume,
+// the LITESTREAM_* environment fallback, rendering a Litestream config file
+// (#173), and running Litestream with that config: the restore on boot
+// (restore.go) and the Supervisor that keeps `litestream replicate` running
+// as a child of golftrack-pb (supervisor.go, #174). The HTTP routes are #175
+// and do not live here.
 //
 // The setting is deliberately not a PocketBase collection. A server whose
 // volume was wiped must be able to find its backup *before* data.db exists,

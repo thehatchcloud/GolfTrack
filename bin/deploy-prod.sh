@@ -5,10 +5,9 @@
 # Deploys the **PocketBase** app (pocketbase/Dockerfile): container name
 # golftrack-pb, listening on 8090 and published as 3000:8090 so the public URL
 # (https://<host>:3000) is unchanged. Its data directory is /data/golftrack-pb;
-# Litestream replicates to the `pocketbase/*` bucket paths
-# (pocketbase/litestream.yml). No migrate step: the binary reconciles the
-# database to its embedded schema during its own startup, inside the process
-# Litestream supervises.
+# with LITESTREAM_* set, Litestream replicates to the `pocketbase/*` bucket
+# paths. No migrate step: the binary reconciles the database to its embedded
+# schema during its own startup, and runs Litestream itself (#174).
 #
 # Rollback to the pre-PocketBase Django app, if ever needed, is a manual
 # recovery from the preserved `ghcr.io/<owner>/golftrack:django-latest` image

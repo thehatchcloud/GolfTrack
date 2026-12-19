@@ -329,20 +329,19 @@ Then create a superuser and an app account as shown in the dev-server section, a
 
 ## Backups (Litestream)
 
-The container runs [Litestream](https://litestream.io) as its supervising process, continuously streaming SQLite changes to an S3-compatible bucket. Production currently uses **DigitalOcean Spaces**; any S3-compatible provider works (B2, AWS S3, R2, etc.) by adjusting the endpoint.
+`golftrack-pb` runs [Litestream](https://litestream.io) as a child process, continuously streaming SQLite changes to an S3-compatible bucket. Production currently uses **DigitalOcean Spaces**; any S3-compatible provider works (B2, AWS S3, R2, etc.) by adjusting the endpoint.
 
 ### How it runs in the container
 
-`pocketbase/entrypoint.sh` orchestrates startup:
+`pocketbase/entrypoint.sh` only runs `exec ./golftrack-pb serve`. The app does the rest (#174):
 
-1. If `LITESTREAM_BUCKET` is unset, starts `golftrack-pb serve` directly (no replication — safe for local dev and the dev server).
-2. If `LITESTREAM_BUCKET` is set:
-   - Restores `/data/data.db` and `/data/auxiliary.db` from the replica if they don't exist.
-   - Starts `litestream replicate -exec "./golftrack-pb serve …"`, which supervises the app process and streams WAL changes to the bucket.
+1. It picks the backup destination: the setting saved on the backup settings page, else the `LITESTREAM_*` variables, else none. With none, nothing is replicated (safe for local dev and the dev server).
+2. Before opening the databases, it restores `/data/data.db` and `/data/auxiliary.db` from the destination if they don't exist.
+3. Once serving, it starts `litestream replicate` as a child process, restarting it if it exits and whenever the backup setting changes. On shutdown it stops the HTTP server, then Litestream (which does a final sync).
 
 PocketBase keeps **two** SQLite databases: `data.db` (the six collections) and `auxiliary.db` (request/cron logs). Both are replicated, under `pocketbase/data` and `pocketbase/auxiliary`. Losing `auxiliary.db` between backups costs log history, not application data.
 
-> **Litestream v0.5 gotcha:** `-exec` does *not* run the command through `sh -c`. Pass a single executable, not a shell pipeline. The schema sync happens inside the serve process, so there is only ever one command to wrap — preserve that when editing `pocketbase/entrypoint.sh`.
+> **Shutdown timing:** Litestream may spend up to 30 seconds on its final sync, and the app waits up to 45 seconds for it. `docker stop` only waits 10 seconds by default before killing the container, so use `docker stop -t 60` when you want the last few seconds of changes to reach the bucket.
 
 ### One-time bucket setup
 
@@ -366,19 +365,21 @@ In **Settings → Secrets and variables → Actions**, add:
 
 > **Endpoint format gotcha:** `LITESTREAM_ENDPOINT` must point at the region root, not the full bucket URL. DO Spaces shows your Space URL as `https://<bucket>.<region>.digitaloceanspaces.com` — do **not** paste that whole string. Use `https://<region>.digitaloceanspaces.com` instead. Litestream prepends the bucket itself in virtual-hosted style; if the bucket is already in the endpoint, every `ListObjectsV2` returns `404 NoSuchKey` because the bucket name effectively appears twice in the request URL.
 
-> **DO Spaces compatibility:** `litestream.yml` must **not** set `force-path-style: true`. DO Spaces only supports virtual-hosted-style URLs; path-style requests are 404'd. Other providers (e.g. B2) may need path-style — adjust per-provider.
+> **DO Spaces compatibility:** the `LITESTREAM_*` setup never sets `force-path-style: true`, and it must stay that way. DO Spaces only supports virtual-hosted-style URLs; path-style requests are 404'd. Other providers (e.g. B2) may need path-style — adjust per-provider.
 
 If `LITESTREAM_BUCKET` is not set, the container falls back to running without replication (safe for local dev / manual docker runs).
 
 ### Restore procedure
 
-The entrypoint auto-restores on first boot if the database files do not exist. To recover from data loss, wipe the persistent directory on the VM and restart the container — the schema sync runs after restore, then the app serves against the recovered database:
+The app auto-restores on first boot if the database files do not exist. To recover from data loss, wipe the persistent directory on the VM and restart the container — the schema sync runs after restore, then the app serves against the recovered database:
 
 ```bash
 ssh <vmhost>
 docker stop golftrack-pb && docker rm golftrack-pb
 sudo rm -f /data/golftrack-pb/data.db /data/golftrack-pb/data.db-wal /data/golftrack-pb/data.db-shm
 sudo rm -f /data/golftrack-pb/auxiliary.db /data/golftrack-pb/auxiliary.db-wal /data/golftrack-pb/auxiliary.db-shm
+# Litestream's per-database metadata (v0.5.13+) must go too, or it will not match the restored files.
+sudo rm -rf /data/golftrack-pb/.data.db-litestream /data/golftrack-pb/.auxiliary.db-litestream
 # Re-run the deploy workflow (Actions → CI / Deploy → Run workflow) or restart the container manually.
 ```
 
