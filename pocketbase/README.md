@@ -33,6 +33,7 @@ architecture: `ARCHITECTURE.md`.
 pocketbase/
 ├── main.go               # entrypoint: schema sync at startup + hook registration
 ├── schema.go             # go:embed of pb_schema.json + the sync itself
+├── backup.go             # restore missing databases on boot, run Litestream as a child process
 ├── go.mod / go.sum       # module definition, PocketBase version pin
 ├── pb_schema.json        # source of truth for the six collections (embedded)
 ├── ARCHITECTURE.md       # hook / business-logic architecture
@@ -59,7 +60,7 @@ pocketbase/
 │   ├── collections/      # collection names/ids, field names, enum values
 │   ├── apierr/           # the {"error": …} contract + the route wrapper
 │   ├── authenv/          # the auth configuration, read from the environment
-│   ├── backup/           # the backup setting: model, encrypted storage, Litestream config
+│   ├── backup/           # the backup setting: model, encrypted storage, Litestream config, restore + supervisor
 │   ├── records/          # record lookups the domain packages share
 │   ├── hooks/
 │   │   ├── hooks.go      # Register() — the only place hooks are bound
@@ -82,8 +83,8 @@ pocketbase/
 │   ├── browser-walkthrough.mjs # drive all seven workflows in a real browser
 │   └── offline-walkthrough.mjs # offline play: queueing, sync, refusals, sign-out
 ├── Dockerfile             # builder + debian-slim runtime image
-├── litestream.yml         # S3 replication for data.db + auxiliary.db
-├── entrypoint.sh          # restore-then-serve, under litestream when configured
+├── litestream.yml         # manual-restore config only; the app renders its own
+├── entrypoint.sh          # exec golftrack-pb serve (the app runs Litestream itself)
 ├── .env.example           # the container's environment variables
 ├── DEPLOYMENT.md          # how to build/run the container
 └── .local/               # gitignored: compiled binary, pb_data
@@ -552,6 +553,7 @@ that could drift from it.
 | `auth_test.go` | sign-in over the real OAuth path: record creation, the `ADMIN_EMAILS` sync, the `createData` guard, the password-login switch |
 | `internal/authenv/authenv_test.go` | the environment parsing, as plain unit tests |
 | `internal/backup/backup_test.go` | the backup setting: validation per destination type, credential encryption, page-over-environment precedence, and golden files for the rendered Litestream config (`-update` rewrites them) |
+| `internal/backup/supervisor_test.go` | running Litestream (against a fake `litestream` script): start, restart with a new config, stop on "off", restart with backoff after a crash, SIGKILL after the stop timeout, plaintext files removed on shutdown, GCS credentials passed by environment, the secrets key never passed; and the boot restore — only missing databases, saved setting over `LITESTREAM_*`, skipped when credentials can't be decrypted |
 | `internal/backup/litestream_schema_test.go` | every rendered Litestream config parses strictly with Litestream's own YAML library, so a misspelt key or a mis-quoted password fails here instead of being ignored at runtime |
 | `schema_test.go` | unique indexes, field bounds and enums, cascade and restrict deletes, the `role` default |
 | `domain_test.go` | the business rules — snapshotting, the stroke cache, renumbering, totals, cancellation |

@@ -50,7 +50,7 @@ Everything lives under `pocketbase/`:
 | `internal/collections/` | Collection names/ids, field names, enum values |
 | `internal/apierr/` | The `{"error": …}` contract + the route wrapper |
 | `internal/authenv/` | Auth configuration, read from the environment |
-| `internal/backup/` | The backup setting (#172): model, validation, encrypted storage, `LITESTREAM_*` fallback, Litestream config rendering |
+| `internal/backup/` | The backup setting (#172): model, validation, encrypted storage, `LITESTREAM_*` fallback, Litestream config rendering, and running Litestream: restore on boot + the replicate supervisor (#174) |
 | `internal/records/` | Record lookups the domain packages share |
 | `internal/hooks/` | Business logic — one package per aggregate (round lifecycle, shots, scoring, courses) |
 | `internal/web/` | The frontend — page routes, templates, embedded static assets, the auth cookie |
@@ -114,15 +114,21 @@ docker run --rm -p 8090:8090 \
   golftrack-pb
 ```
 
-Without `LITESTREAM_BUCKET` set, the container skips replication and runs the app standalone — that's the path the command above uses.
+Without `LITESTREAM_BUCKET` set (and no backup setting saved in the app), nothing is replicated — that's the path the command above uses.
 
 ### Container startup contract
 
-`pocketbase/entrypoint.sh` is the container's `CMD`. It is structured so that **`litestream replicate -exec` only ever wraps a single executable, never a shell pipeline.** Litestream v0.5's `-exec` does not invoke `sh -c`, so chaining commands with `&&` inside `-exec` would silently pass them as literal arguments to the first binary. There is nothing to chain here — `golftrack-pb serve` reconciles the database to its embedded `pb_schema.json` inside its own startup, so no migration step precedes it. Keep it that way when modifying the entrypoint.
+`pocketbase/entrypoint.sh` is the container's `CMD`, and it is a single `exec ./golftrack-pb serve …`. **golftrack-pb owns Litestream** (#174, `pocketbase/backup.go` and `internal/backup`):
+
+- Before PocketBase opens the databases, it restores any missing `data.db` / `auxiliary.db` from the effective backup destination (`litestream restore -if-replica-exists`).
+- Once the server is listening, it starts `litestream replicate` as a **child process**, with a config it renders into `/data/backup/run/` (mode 0600, removed when Litestream stops). A changed backup setting restarts that child; no container restart.
+- On SIGTERM it shuts the HTTP server down first, then stops Litestream, which does its final sync.
+
+The effective destination is the setting saved on the backup settings page; when none is saved, the `LITESTREAM_*` variables; otherwise off. Keep `golftrack-pb` as PID 1 (`exec`, no wrapper process) so the container's SIGTERM reaches it, and never start a second Litestream against the same databases. Schema reconciliation still happens inside `golftrack-pb serve`, so nothing else runs before it.
 
 Two SQLite databases are replicated, not one: `data.db` (the collections) and `auxiliary.db` (logs).
 
-If you change the S3-compatible backend (e.g. away from DO Spaces), revisit `pocketbase/litestream.yml` — `force-path-style` is provider-specific (DO Spaces rejects it; B2 requires it). The `LITESTREAM_ENDPOINT` secret must be the region root, not the full bucket URL. Details in `DEPLOYMENT.md`.
+The `LITESTREAM_*` fallback renders an S3 replica without `force-path-style`, which is what DO Spaces needs. A provider that requires path-style URLs (e.g. B2) has to be set up on the backup settings page instead. The `LITESTREAM_ENDPOINT` secret must be the region root, not the full bucket URL. Details in `DEPLOYMENT.md`.
 
 The deploy scripts health-check `/api/version` (not `/api/health`, which carries no build identity) and fail the deploy unless the container reports the deploying commit's short SHA.
 

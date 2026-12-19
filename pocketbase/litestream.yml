@@ -1,4 +1,11 @@
-# Litestream config for the PocketBase deployment shape (Phase 9, #130).
+# Manual-restore config for the LITESTREAM_* destination.
+#
+# golftrack-pb does NOT read this file. Since #174 it renders its own
+# Litestream config from the backup setting (internal/backup/render.go) —
+# falling back to the LITESTREAM_* variables, with the same bucket paths as
+# below — and runs Litestream itself. This file stays in the image only for
+# the `litestream restore -config /app/litestream.yml` command in
+# DEPLOYMENT.md.
 #
 # PocketBase keeps two SQLite databases in its data directory: data.db (the
 # six GolfTrack collections — everything a player or admin creates) and

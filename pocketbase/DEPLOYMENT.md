@@ -12,10 +12,11 @@
 - `Dockerfile` — multi-stage: `go build` in a `golang:1.25-bookworm` builder,
   then a `debian:bookworm-slim` runtime image with the static binary,
   Litestream, and a non-root `app` user (uid/gid 1001).
-- `litestream.yml` — replicates both of PocketBase's SQLite databases
-  (`data.db`, `auxiliary.db`) to an S3-compatible bucket.
-- `entrypoint.sh` — restores from the replica on first boot, then starts
-  `golftrack-pb serve` directly or under `litestream replicate -exec`.
+- Litestream, pinned to `0.5.21`. `golftrack-pb` runs it itself (#174): a
+  restore on first boot, then `litestream replicate` as a child process.
+- `entrypoint.sh` — `exec ./golftrack-pb serve`, nothing else.
+- `litestream.yml` — not used by the app; kept for the manual restore
+  command below.
 - `.env.example` — the container's environment variables.
 - `/api/health` — **already implemented**, by the PocketBase framework
   itself. There is no route to add; see "Health check" below.
@@ -25,9 +26,8 @@
 - **Schema sync happens in-process**, at every startup, before it starts
   serving (`syncSchemaOnServe` in `main.go`/`schema.go`, reconciling the
   database to the embedded `pb_schema.json`). There is no separate migration
-  command to run first, so `entrypoint.sh` never chains a shell pipeline
-  inside `litestream replicate -exec` (Litestream v0.5's `-exec` does not
-  invoke `sh -c`) — there's only ever one command to run.
+  command to run first, and the app starts Litestream itself, so
+  `entrypoint.sh` only ever runs one command.
 - **The frontend is `go:embed`'d.** The Tailwind build
   (`internal/web/static/css/app.css`), the vendored Alpine/PocketBase SDK, and
   `pb_schema.json` are all committed source, so `go build` alone produces
@@ -110,14 +110,33 @@ scripts — only needs the `200`, not the body shape.
 
 ## Backups (Litestream)
 
-Litestream runs as the container's supervising process, continuously
-streaming SQLite changes to an S3-compatible bucket, and `entrypoint.sh`
-restores from the replica on first boot if the local database files are
-missing.
+`golftrack-pb` owns Litestream (#174, `backup.go` and `internal/backup`):
+
+1. **Destination.** The setting saved on the backup settings page wins;
+   when none is saved, the `LITESTREAM_*` variables; otherwise backups are
+   off. A saved setting whose credentials can't be decrypted (wrong or
+   missing `GOLFTRACK_SECRETS_KEY`) pauses backups rather than falling back.
+2. **Restore on boot.** Before PocketBase opens the databases, any of
+   `data.db` / `auxiliary.db` that is missing is restored with
+   `litestream restore -if-replica-exists`. No replica means a fresh
+   database; a failed restore is logged and the database starts fresh, as
+   the old entrypoint did.
+3. **Replication.** Once the server is listening, `litestream replicate`
+   runs as a child process with a config rendered into `/data/backup/run/`
+   (0600 files in a 0700 folder, with the control socket
+   `litestream.sock`). If it exits it is started again, with backoff from 1
+   second to 1 minute. Changing the setting stops it (SIGTERM, final sync)
+   and starts it with the new config — no container restart.
+4. **Shutdown.** On SIGTERM the app stops its HTTP server, then Litestream
+   (waiting up to 45 seconds for the final sync), then deletes the rendered
+   files. `docker stop` waits only 10 seconds by default; use
+   `docker stop -t 60` to give the final sync its full time.
+
+Litestream's own log lines go to the container's stdout/stderr, as before.
 
 PocketBase keeps **two** SQLite databases in its data directory — `data.db`
 (the six GolfTrack collections) and `auxiliary.db` (request/cron logs).
-`litestream.yml` replicates both, each under its own bucket path
+Both are replicated, each under its own path
 (`pocketbase/data`, `pocketbase/auxiliary`). Losing `auxiliary.db` between
 backups costs log history, not application data — `data.db` is the one that
 matters for recovery.
@@ -132,19 +151,21 @@ bucket-qualified URL makes every `ListObjectsV2` 404.
 
 ### DO Spaces compatibility
 
-`litestream.yml` must **not** set `force-path-style: true` — DO Spaces only
-supports virtual-hosted-style URLs. Other providers (e.g. B2) may need it set
-instead.
+The `LITESTREAM_*` setup never sets `force-path-style: true` — DO Spaces only
+supports virtual-hosted-style URLs. Providers that need it (e.g. B2) are set
+up on the backup settings page instead.
 
 ### Restore procedure
 
-Wipe the persistent volume and restart the container; `entrypoint.sh`
-restores both databases from the replica before `golftrack-pb serve` starts.
+Wipe the persistent volume and restart the container; `golftrack-pb`
+restores both databases from the replica before it opens them.
 
 ```bash
 docker stop golftrack-pb && docker rm golftrack-pb
 sudo rm -f /data/golftrack-pb/data.db /data/golftrack-pb/data.db-wal /data/golftrack-pb/data.db-shm
 sudo rm -f /data/golftrack-pb/auxiliary.db /data/golftrack-pb/auxiliary.db-wal /data/golftrack-pb/auxiliary.db-shm
+# Litestream's per-database metadata (v0.5.13+) must go too.
+sudo rm -rf /data/golftrack-pb/.data.db-litestream /data/golftrack-pb/.auxiliary.db-litestream
 # restart the container
 ```
 

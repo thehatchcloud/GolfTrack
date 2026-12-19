@@ -1,27 +1,19 @@
 #!/bin/sh
 set -e
 
-# Unlike the Django entrypoint (../entrypoint.sh), there is no separate
-# migration step to sequence before the app starts: golftrack-pb reconciles
-# the database to the embedded schema (main.go / schema.go) as part of its
-# own startup, inside the same process litestream supervises below. So
-# litestream's `-exec` — which, per its v0.5 contract, never runs its
-# argument through `sh -c` — only ever has to wrap this one invocation, never
-# a shell pipeline.
-SERVE="./golftrack-pb serve --http=0.0.0.0:8090 --dir /data"
-
-if [ -n "$LITESTREAM_BUCKET" ]; then
-  if [ ! -f /data/data.db ]; then
-    echo "Restoring database from replica..."
-    litestream restore -if-replica-exists -config /app/litestream.yml /data/data.db \
-      || echo "No replica found, starting fresh."
-  fi
-  if [ ! -f /data/auxiliary.db ]; then
-    litestream restore -if-replica-exists -config /app/litestream.yml /data/auxiliary.db \
-      || echo "No auxiliary replica found, starting fresh."
-  fi
-  exec litestream replicate -config /app/litestream.yml -exec "$SERVE"
-else
-  # No replication (dev server / local docker run) — run golftrack-pb directly.
-  exec $SERVE
-fi
+# golftrack-pb owns everything that happens at startup (#174):
+#
+#   - it reconciles the database to the embedded schema (main.go / schema.go);
+#   - it restores data.db / auxiliary.db from the backup destination when they
+#     are missing, before opening them;
+#   - it starts `litestream replicate` as its own child process, and restarts
+#     it with a new config when an administrator changes the backup setting.
+#
+# The backup destination is the setting saved on the backup settings page,
+# or — when nothing has been saved — the LITESTREAM_* variables (see
+# internal/backup and DEPLOYMENT.md). With neither, nothing is replicated.
+#
+# So there is exactly one process to run. Keep it an `exec`, so golftrack-pb
+# is PID 1 and receives the container's SIGTERM directly: it shuts the HTTP
+# server down, then stops Litestream after its final sync.
+exec ./golftrack-pb serve --http=0.0.0.0:8090 --dir /data

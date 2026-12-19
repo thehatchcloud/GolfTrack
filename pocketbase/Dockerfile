@@ -52,12 +52,16 @@ RUN apt-get update \
 
 COPY --from=builder /out/golftrack-pb ./golftrack-pb
 
-# Litestream streams the SQLite databases to S3-compatible storage at
-# runtime. entrypoint.sh restores from the replica on first boot and
-# supervises golftrack-pb via `litestream replicate -exec`, only when
-# LITESTREAM_BUCKET is set — see entrypoint.sh and litestream.yml.
-COPY --from=litestream/litestream:latest /usr/local/bin/litestream /usr/local/bin/litestream
+# Litestream streams the SQLite databases to the backup destination.
+# golftrack-pb runs it itself — a restore on first boot, then `litestream
+# replicate` as a child process it restarts when the backup setting changes
+# (internal/backup, #174). Pinned, not :latest: the app relies on v0.5
+# config (`replica:`, `socket:`, `retention.enabled`, `-no-expand-env`) and
+# the control socket's list/info endpoints, which need v0.5.8 or later.
+COPY --from=litestream/litestream:0.5.21 /usr/local/bin/litestream /usr/local/bin/litestream
 
+# litestream.yml is not read by the app; it is kept for the manual restore
+# command in DEPLOYMENT.md.
 COPY litestream.yml entrypoint.sh ./
 
 RUN groupadd --system --gid 1001 app \

@@ -33,6 +33,10 @@ func main() {
 	// because it is the browser's half of the app rather than a domain rule.
 	web.Register(app)
 
+	// Backups: restore missing databases on boot, and run Litestream as a
+	// child process — see backup.go.
+	registerBackup(app)
+
 	if err := app.Start(); err != nil {
 		log.Fatal(err)
 	}
